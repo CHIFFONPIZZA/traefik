@@ -27,6 +27,23 @@ var (
 
 const typeName = "CustomError"
 
+// defaultStrippedErrorRequestHeaders are the request headers that the Errors
+// middleware refuses to forward to the configured error-page backend when the
+// operator has not opted in to an explicit allow-list via `errorRequestHeaders`.
+//
+// They are the same credential-carrying headers that GHSA-p6hg-qh38-555r
+// (CVE-2026-XXXXX) called out as sensitive. Forwarding them to a separate
+// error-page service was the reported vulnerability; the original fix
+// (commit 0fdea20eb) added the allow-list opt-in but kept the unconditional
+// `utils.CopyHeaders` fallback for the `errorRequestHeaders == nil` case,
+// so the leak persists for every deployment that has not been migrated
+// after the advisory. This default makes the safe behavior the implicit one.
+var defaultStrippedErrorRequestHeaders = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"Cookie",
+}
+
 type serviceBuilder interface {
 	BuildHTTP(ctx context.Context, serviceName string) (http.Handler, error)
 }
@@ -157,7 +174,16 @@ func (c *customErrors) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			}
 		}
 	} else {
+		// When no explicit `errorRequestHeaders` allow-list is configured,
+		// forward the request headers but strip the credential-carrying ones
+		// that GHSA-p6hg-qh38-555r identified as sensitive. Without this
+		// default, the original GHSA fix only protects operators who have
+		// migrated their middleware config; everyone else continues to leak
+		// Authorization / Cookie to the error-page backend.
 		utils.CopyHeaders(pageReq.Header, req.Header)
+		for _, h := range defaultStrippedErrorRequestHeaders {
+			pageReq.Header.Del(h)
+		}
 	}
 
 	if len(c.forwardNginxHeaders) > 0 {

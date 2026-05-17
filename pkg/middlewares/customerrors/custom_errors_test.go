@@ -156,21 +156,35 @@ func TestHandler(t *testing.T) {
 			},
 		},
 		{
-			desc:      "forward all headers by default",
+			// GHSA-p6hg-qh38-555r reported that the Errors middleware leaked
+			// Authorization / Cookie headers to the configured error-page
+			// service. The original fix (commit 0fdea20eb) added an opt-in
+			// `errorRequestHeaders` allow-list but kept the unconditional
+			// `utils.CopyHeaders` fallback when the operator had not migrated
+			// their config — so the leak persisted for every default
+			// deployment. The fixed default forwards safe headers but strips
+			// credential-carrying ones.
+			desc:      "forward headers by default but strip credentials (GHSA-p6hg-qh38-555r)",
 			errorPage: &dynamic.ErrorPage{Service: "error", Query: "/test", Status: []string{"503"}},
 			requestHeaders: map[string]string{
-				"X-Request-Id":  "trace-abc",
-				"Authorization": "Bearer secret",
+				"X-Request-Id":       "trace-abc",
+				"Authorization":      "Bearer secret",
+				"Cookie":             "session=abc",
+				"Proxy-Authorization": "Basic xxxxx",
 			},
 			backendCode: http.StatusServiceUnavailable,
 			backendErrorHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintln(w, r.Header.Get("X-Request-Id"))
 				fmt.Fprintln(w, r.Header.Get("Authorization"))
+				fmt.Fprintln(w, r.Header.Get("Cookie"))
+				fmt.Fprintln(w, r.Header.Get("Proxy-Authorization"))
 			}),
 			validate: func(t *testing.T, recorder *httptest.ResponseRecorder) {
 				t.Helper()
 				assert.Contains(t, recorder.Body.String(), "trace-abc")
-				assert.Contains(t, recorder.Body.String(), "Bearer secret")
+				assert.NotContains(t, recorder.Body.String(), "Bearer secret")
+				assert.NotContains(t, recorder.Body.String(), "session=abc")
+				assert.NotContains(t, recorder.Body.String(), "Basic xxxxx")
 			},
 		},
 		{
